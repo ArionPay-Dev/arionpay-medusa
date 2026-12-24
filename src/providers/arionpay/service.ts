@@ -13,7 +13,7 @@ import type {
   Logger, ProviderWebhookPayload, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput,
   UpdatePaymentInput, UpdatePaymentOutput, WebhookActionResult,
 } from "@medusajs/framework/types"
-import { ArionPayClient, type Invoice, isTestEvent, VERSION, verifyWebhook, webhookInvoice } from "../../arionpay"
+import { ArionPayClient, type Invoice, isSampleEvent, VERSION, verifyWebhook, webhookInvoice } from "../../arionpay"
 
 export type ArionPayOptions = {
   /** pk_... (ArionPay dashboard > your store) */
@@ -129,7 +129,10 @@ class ArionPayProviderService extends AbstractPaymentProvider<ArionPayOptions> {
     const d = (data ?? {}) as SessionData
     const total = money(amount)
     const currency = currency_code.toUpperCase()
-    if (d.invoice_id && d.amount === total && d.currency === currency) return { data: d }
+    // Keep the invoice only while it still fits: same total, same currency and made in the mode the shop is in now
+    // (a session from before the switch to live mode gets a new, live invoice).
+    const sameMode = d.test === undefined || Boolean(d.test) === this.isTest()
+    if (d.invoice_id && d.amount === total && d.currency === currency && sameMode) return { data: d }
     const next = await this.newInvoice(String(d.session_id), total, currency, Number(d.attempt ?? 1) + 1, d)
     return { data: next, status: PaymentSessionStatus.PENDING }
   }
@@ -198,7 +201,7 @@ class ArionPayProviderService extends AbstractPaymentProvider<ArionPayOptions> {
       this.logger_.warn(`ArionPay webhook refused: ${(e as Error).message}`)
       return { action: PaymentActions.NOT_SUPPORTED }
     }
-    if (isTestEvent(event)) {
+    if (isSampleEvent(event)) {
       this.logger_.info(`ArionPay test webhook received (${event.type}). Nothing changed.`)
       return { action: PaymentActions.NOT_SUPPORTED }
     }
@@ -237,6 +240,9 @@ class ArionPayProviderService extends AbstractPaymentProvider<ArionPayOptions> {
       return `its amount (${paid} ${inv.currency}) is not the session's (${d.amount} ${d.currency})`
     }
     if (d.test !== undefined && inv.test !== Boolean(d.test)) return "its test/live mode differs"
+    // Anyone can pay a test invoice with pretend money on its checkout page: in live mode it never pays anything,
+    // even for a session made while the shop was still in test mode.
+    if (inv.test && !this.isTest()) return "it is a test invoice (paid with pretend money) and this shop is now in live mode"
     if (inv.metadata.medusa_site !== this.siteId()) return "it belongs to another shop"
     if (d.session_id !== undefined && inv.metadata.medusa_session_id !== d.session_id) return "it belongs to another payment session"
     return ""

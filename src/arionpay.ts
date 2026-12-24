@@ -4,7 +4,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
 
 export const DEFAULT_BASE_URL = "https://merchant.arionpay.com"
-export const VERSION = "1.0.1"
+export const VERSION = "1.0.2"
 
 export class ArionPayApiError extends Error {
   constructor(message: string, readonly status: number, readonly code: string = "") {
@@ -62,6 +62,15 @@ export function verifyWebhook(raw: Buffer | string, header: string | undefined, 
     throw new Error("not an ArionPay event")
   }
   return event
+}
+
+/**
+ * A sample event from "Send test webhook" in the dashboard (made-up invoice, evt_test_ / inv_test_ ids): never changes
+ * an order. Not the same as isTestEvent(): since ArionPay 2.0.78 real events of TEST invoices also carry test: true,
+ * and in test mode those must still complete the order.
+ */
+export function isSampleEvent(event: WebhookEvent): boolean {
+  return event.id.startsWith("evt_test_") || s(event.data.invoice.id).startsWith("inv_test_")
 }
 
 export function isTestEvent(event: WebhookEvent): boolean {

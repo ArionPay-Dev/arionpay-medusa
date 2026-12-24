@@ -71,6 +71,13 @@ test("webhook -> Medusa action", async () => {
   assert.equal((await hook({ id: "evt_6", type: "invoice.paid", data: { invoice: invoice({ metadata: { ...invoice().metadata, medusa_site: "000000000000" } }) } })).action, "not_supported")
   assert.equal((await hook({ id: "evt_test_7", type: "invoice.paid", data: { invoice: invoice() } })).action, "not_supported")
   assert.equal((await hook({ id: "evt_8", type: "invoice.expired", data: { invoice: invoice({ status: "expired" }) } })).action, "not_supported")
+  // ArionPay 2.0.78+: a real event of a test invoice also has test: true; in test mode it still completes the cart
+  assert.equal((await hook({ id: "evt_9", type: "invoice.paid", livemode: false, test: true, data: { invoice: invoice() } })).action, "captured")
+  assert.equal((await hook({ id: "evt_10", type: "invoice.paid", test: true, data: { invoice: invoice({ id: "inv_test_abc" }) } })).action, "not_supported")
+  // live shop: a test invoice's event never captures
+  const live = new Service({ logger }, { ...options, testMode: false })
+  const raw = JSON.stringify({ id: "evt_11", type: "invoice.paid", livemode: false, test: true, data: { invoice: invoice({ metadata: { ...invoice().metadata, medusa_site: live.siteId() } }) } })
+  assert.equal((await live.getWebhookActionAndData({ data: {}, rawData: Buffer.from(raw), headers: { "arionpay-signature": signed(raw) } })).action, "not_supported")
   assert.ok(logs.some(([l, m]) => l === "warn" && /refused: invalid signature/.test(m)))
 })
 
@@ -90,4 +97,34 @@ test("authorizePayment trusts only the signed read", async () => {
   svc.client_.getInvoice = read({ metadata: { medusa_session_id: "payses_other", medusa_site: site } })
   assert.equal((await svc.authorizePayment({ data })).status, "error")
   assert.equal((await svc.authorizePayment({ data: {} })).status, "error")
+})
+
+test("after the switch to live mode a test invoice never pays (bug bounty report 2026-12-22)", async () => {
+  const live = new Service({ logger }, { ...options, testMode: false })
+  const site = live.siteId()
+  // a session made while the shop was still in test mode, its test invoice paid with pretend money
+  const data = { session_id: "payses_1", invoice_id: "d".repeat(24), amount: "49.00", currency: "USD", test: true }
+  const paid = (over = {}) => async () => ({ id: "d".repeat(24), status: "paid", amountFiat: 49, currency: "USD", asset: "USDT_TRC20", network: "TRON", paidCrypto: "49", test: true, late: false, overpaid: false, underpaidWithinTolerance: false, manual: false, metadata: { medusa_session_id: "payses_1", medusa_site: site }, expiresAt: "", orderId: "", ...over })
+  live.client_.getInvoice = paid()
+  const a = await live.authorizePayment({ data })
+  assert.equal(a.status, "error")
+  assert.match(String(a.data.arionpay_problem), /test invoice/)
+  assert.equal((await live.getPaymentStatus({ data })).status, "error")
+  // the same session total: updatePayment makes a new, live invoice instead of keeping the test one
+  const made = []
+  live.client_.createInvoice = async (p) => { made.push(p); return { id: "e".repeat(24), invoiceUrl: "https://pay.test/e" } }
+  const u = await live.updatePayment({ amount: 49, currency_code: "usd", data })
+  assert.equal(made.length, 1)
+  assert.equal(made[0].test, false)
+  assert.equal(u.data.invoice_id, "e".repeat(24))
+  assert.equal(u.data.test, false)
+  // still fine: a live invoice in live mode, and a test invoice while the shop is in test mode
+  live.client_.getInvoice = paid({ test: false })
+  assert.equal((await live.authorizePayment({ data: { ...data, test: false } })).status, "captured")
+  const testShop = new Service({ logger }, options)
+  testShop.client_.getInvoice = async () => ({ ...(await paid()()), metadata: { medusa_session_id: "payses_1", medusa_site: testShop.siteId() } })
+  assert.equal((await testShop.authorizePayment({ data })).status, "captured")
+  // unchanged: same total and mode keeps the invoice
+  const kept = await testShop.updatePayment({ amount: 49, currency_code: "usd", data })
+  assert.equal(kept.data.invoice_id, "d".repeat(24))
 })

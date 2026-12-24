@@ -93,6 +93,10 @@ These storefront lines follow the Store API calls the tests made; they were not 
 - The provider sends ArionPay the payment session id, amount and currency. It does not send the customer's name, email or address.
 - `testMode` is on unless you set it to `false`, so a missing setting never takes real money. Medusa logs a reminder at startup while it is on.
 
+## Changes
+
+- **1.0.2** (security): a TEST invoice, which anyone can pay with pretend money, no longer marks a payment paid once the provider is in live mode, even a payment started while it was still in test mode (by webhook or when the customer comes back from the payment page). Also: in test mode, payments of test invoices are confirmed by the webhook again. Since ArionPay 2.0.78 their webhooks carry `"test": true`, and the provider took them for "Send test webhook" events and ignored them.
+
 ## License
 
 MIT
